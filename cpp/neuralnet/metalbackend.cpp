@@ -7,8 +7,10 @@
 #include "../neuralnet/metalbackend.h"
 #include "../core/test.h"
 
+#ifndef KATAGO_METAL_NO_COREML
 #include <katagocoreml/KataGoConverter.hpp>
 #include <ghc/filesystem.hpp>
+#endif
 #include <mutex>
 #include <chrono>
 #include <cassert>
@@ -20,6 +22,7 @@ using namespace std;
 // CoreML Model Conversion - Native C++ using katagocoreml library
 //------------------------------------------------------------------------------
 
+#ifndef KATAGO_METAL_NO_COREML
 namespace gfs = ghc::filesystem;
 
 namespace CoreMLConversion {
@@ -91,6 +94,7 @@ static string convertModelToTemp(
 }
 
 }  // namespace CoreMLConversion
+#endif  // KATAGO_METAL_NO_COREML
 
 //------------------------------------------------------------------------------
 // Model Descriptor Conversion - C++ to Swift types for MPSGraph
@@ -541,6 +545,7 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 
 static mutex computeHandleMutex;
 
+#ifndef KATAGO_METAL_NO_COREML
 // Helper function to convert model and create CoreML-only compute handle (for mux ANE thread)
 static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLOnlyHandle(
   ComputeContext* context,
@@ -592,6 +597,7 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLO
     metalContext
   );
 }
+#endif  // KATAGO_METAL_NO_COREML
 
 // Helper function to create CoreML-only handle when gpuIdx == METAL_MUX_ANE
 static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleIfNeeded(
@@ -605,6 +611,14 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
   if(gpuIdx != METAL_MUX_ANE) {
     return swift::Optional<KataGoSwift::CoreMLComputeHandle>::none();
   }
+#ifdef KATAGO_METAL_NO_COREML
+  (void)context;
+  (void)loadedModel;
+  (void)requireExactNNLen;
+  (void)maxBatchSize;
+  (void)serverThreadIdx;
+  throw runtime_error("Metal backend: CoreML (ANE) mode is disabled in this build (KATAGO_METAL_NO_COREML); use GPU (MPSGraph) mode.");
+#else
 
   if(context->useFP16Mode == enabled_t::False) {
     // Honor the user's explicit FP32 request even on an ANE thread: ANE
@@ -620,6 +634,7 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
 
   cerr << "Metal backend " << serverThreadIdx << ": Mux ANE mode - using CoreML (CPU+ANE)" << endl;
   return convertAndCreateCoreMLOnlyHandle(context, loadedModel, requireExactNNLen, maxBatchSize, serverThreadIdx);
+#endif
 }
 
 // True if any block (recursing into nested bottlenecks) is a transformer block. Used to
@@ -695,9 +710,14 @@ coremlOnlyHandle(createCoreMLOnlyHandleIfNeeded(context, loadedModel, requireExa
   // that the converter demotes narrow transformer trunks to full FP32 for accuracy - query the
   // converter's predicate so that case reports FP32 too. If the MPSGraph path is ever switched
   // to honor useFP16Mode, update this.
+#ifdef KATAGO_METAL_NO_COREML
+  (void)trunkHasTransformerBlocks;
+  useFP16 = false;
+#else
   bool aneWouldDemoteToFP32 = katagocoreml::KataGoConverter::wouldBuildFullyFp32(
     modelDesc->trunk.trunkNumChannels, trunkHasTransformerBlocks(modelDesc->trunk.blocks));
   useFP16 = (gpuIdx == METAL_MUX_ANE) && (context->useFP16Mode != enabled_t::False) && !aneWouldDemoteToFP32;
+#endif
 }
 
 ComputeHandle::~ComputeHandle() {

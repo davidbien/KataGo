@@ -7,3 +7,4 @@ Upstream releases are merged into `pente` from the `upstream` remote.
 ## Commits on `pente`
 
 - **Initial `pente` branch from `v1.18.2`**: Added `OURS.md` to track our commits and reasons.
+- **Optional `KATAGO_METAL_NO_COREML` for MPSGraph-only Apple builds**: Guarded the `katagocoreml` runtime `.bin.gz`→`.mlpackage` converter in `cpp/neuralnet/metalbackend.cpp` with `#ifndef KATAGO_METAL_NO_COREML` and added `__has_include` fallback for `KataGoSwift-swift.h` in `cpp/neuralnet/metalbackend.h`. Lets iOS and macOS builds use KataGo's Metal/MPSGraph GPU backend directly from `.bin.gz` models without linking protobuf and abseil.

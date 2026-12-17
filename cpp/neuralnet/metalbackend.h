@@ -10,7 +10,11 @@
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/nninputs.h"
 #include "../neuralnet/nninterface.h"
+#if __has_include(<KataGoSwift/KataGoSwift-swift.h>)
 #include <KataGoSwift/KataGoSwift-swift.h>
+#else
+#include <KataGoSwift-swift.h>
+#endif
 
 using namespace std;
 using namespace KataGoSwift;
