@@ -23,13 +23,21 @@ using namespace std;
 void Global::fatalError(const char* s)
 {
   cout << "\nFATAL ERROR:\n" << s << endl;
+#ifdef __APPLE__
+  _Exit(EXIT_FAILURE);
+#else
   quick_exit(EXIT_FAILURE);
+#endif
 }
 
 void Global::fatalError(const string& s)
 {
   cout << "\nFATAL ERROR:\n" << s << endl;
+#ifdef __APPLE__
+  _Exit(EXIT_FAILURE);
+#else
   quick_exit(EXIT_FAILURE);
+#endif
 }
 
 //STRINGS---------------------------------
