@@ -136,6 +136,9 @@ NNEvaluator::NNEvaluator(
     std::sort(gpuIdxs.begin(), gpuIdxs.end());
     auto last = std::unique(gpuIdxs.begin(), gpuIdxs.end());
     gpuIdxs.erase(last,gpuIdxs.end());
+    // pente: a constructor that throws runs no destructor - free what was made before a model that cannot load
+    //  ( a missing or corrupt file ) leaves, or the cache table leaks ( LeakSanitizer, GoEngine.FailedModelLoadRefused ).
+    try {
     loadedModel = NeuralNet::loadModelFile(modelFileName,expectedSha256);
     const ModelDesc& desc = NeuralNet::getModelDesc(loadedModel);
     internalModelName = desc.name;
@@ -151,6 +154,18 @@ NNEvaluator::NNEvaluator(
     // config-dependent transforms to the model desc there (e.g. the ONNX backend's
     // scale8 workaround multiplies outputScaleMultiplier by 8).
     postProcessParams = desc.postProcessParams;
+    }
+    catch(...) {
+      if(computeContext != NULL)
+        NeuralNet::freeComputeContext(computeContext);
+      computeContext = NULL;
+      if(loadedModel != NULL)
+        NeuralNet::freeLoadedModel(loadedModel);
+      loadedModel = NULL;
+      delete nnCacheTable;
+      nnCacheTable = NULL;
+      throw;
+    }
   }
   else {
     internalModelName = "random";
