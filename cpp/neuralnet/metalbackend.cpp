@@ -626,15 +626,19 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
 #ifdef KATAGO_METAL_NO_COREML
   // No converter in this build: the model must have been converted and compiled ahead of time, beside the .bin.gz.
   (void)maxBatchSize;
-  (void)serverThreadIdx;
   if(context->aneOnly)  // as in convertAndCreateCoreMLOnlyHandle: nothing will read them
     const_cast<LoadedModel*>(loadedModel)->modelDesc.releaseWeights();
   auto metalContext = context->metalContext;
   string compiledPath =
     MetalProcess::precompiledCoreMLPath(loadedModel->modelPath, metalContext.getNnXLen(), requireExactNNLen);
+  // The first server thread has the faster of the Neural Engine and the GPU, the second the other, so that both work at
+  // once; but Apple's compiler for the Neural Engine fails on the small exact networks: those stay on the GPU.
+  string units = MetalProcess::precompiledCoreMLUnits(loadedModel->modelPath);
+  if(serverThreadIdx % 2 == 1 && (metalContext.getNnXLen() >= 13 || !requireExactNNLen))
+    units = units == "gpu" ? "ane" : units == "ane" ? "gpu" : units;
   auto handle = createPrecompiledCoreMLComputeHandle(
     swift::String(compiledPath),
-    swift::String(MetalProcess::precompiledCoreMLUnits(loadedModel->modelPath)),
+    swift::String(units),
     requireExactNNLen,
     loadedModel->modelDesc.numInputChannels,
     loadedModel->modelDesc.numInputGlobalChannels,

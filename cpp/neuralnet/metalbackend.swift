@@ -104,6 +104,36 @@ public class CoreMLComputeHandle {
         ownership: UnsafeMutablePointer<Float32>,
         batchSize: Int
     ) {
+        // Several at once by Core ML's asynchronous call, which queues them at the chip: the synchronous one sends a model's
+        // predictions one after another, and the Neural Engine waits in between.
+        if #available(iOS 17.0, macOS 14.0, *), batchSize > 1 {
+            let group = DispatchGroup()
+            for b in 0..<batchSize {
+                let input: MLFeatureProvider
+                do {
+                    input = try makeInput(
+                        batchIndex: b, spatialInput: spatialInput, globalInput: globalInput,
+                        metaInput: metaInput, maskInput: maskInput)
+                } catch {
+                    fatalError("Metal backend: CoreML input error: \(error)")
+                }
+                group.enter()
+                Task.detached(priority: .high) { [self] in
+                    do {
+                        let prediction = try await model.prediction(from: input)
+                        extractOutputs(
+                            prediction: prediction, batchIndex: b, policy: policy, policyPass: policyPass,
+                            value: value, scoreValue: scoreValue, ownership: ownership)
+                    } catch {
+                        fatalError("Metal backend: CoreML inference error: \(error)")
+                    }
+                    group.leave()
+                }
+            }
+            group.wait()
+            return
+        }
+
         // Process batch elements in parallel using Grand Central Dispatch
         // Each inference is independent, reading/writing to different buffer offsets
         DispatchQueue.concurrentPerform(iterations: batchSize) { b in
@@ -140,6 +170,31 @@ public class CoreMLComputeHandle {
         scoreValue: UnsafeMutablePointer<Float32>,
         ownership: UnsafeMutablePointer<Float32>
     ) throws {
+        let featureProvider = try makeInput(
+            batchIndex: batchIndex, spatialInput: spatialInput, globalInput: globalInput,
+            metaInput: metaInput, maskInput: maskInput)
+        let prediction = try model.prediction(from: featureProvider)
+
+        // Extract outputs and copy to output buffers
+        extractOutputs(
+            prediction: prediction,
+            batchIndex: batchIndex,
+            policy: policy,
+            policyPass: policyPass,
+            value: value,
+            scoreValue: scoreValue,
+            ownership: ownership
+        )
+    }
+
+    /// One position of the batch as Core ML's input
+    private func makeInput(
+        batchIndex: Int,
+        spatialInput: UnsafeMutablePointer<Float32>,
+        globalInput: UnsafeMutablePointer<Float32>,
+        metaInput: UnsafeMutablePointer<Float32>,
+        maskInput: UnsafeMutablePointer<Float32>
+    ) throws -> MLFeatureProvider {
         let spatialSize = Int(nnXLen) * Int(nnYLen) * numInputChannels
         let spatialOffset = batchIndex * spatialSize
 
@@ -190,20 +245,7 @@ public class CoreMLComputeHandle {
             inputDict[IONames.metaInput] = MLFeatureValue(multiArray: metaArray)
         }
 
-        // Run prediction
-        let featureProvider = try MLDictionaryFeatureProvider(dictionary: inputDict)
-        let prediction = try model.prediction(from: featureProvider)
-
-        // Extract outputs and copy to output buffers
-        extractOutputs(
-            prediction: prediction,
-            batchIndex: batchIndex,
-            policy: policy,
-            policyPass: policyPass,
-            value: value,
-            scoreValue: scoreValue,
-            ownership: ownership
-        )
+        return try MLDictionaryFeatureProvider(dictionary: inputDict)
     }
 
     /// Copy MLMultiArray data to destination buffer, respecting strides.
@@ -419,7 +461,11 @@ public func fastestCoreMLUnits(compiledModelPath: String) -> String {
     let ane = positionsPerSecond(url, "ane"), gpu = positionsPerSecond(url, "gpu")
     printError(String(format: "Metal backend: Core ML: Neural Engine %.0f/s, GPU %.0f/s", ane, gpu))
     let units = gpu > ane ? "gpu" : "ane"
-    if max(ane, gpu) > 0 { defaults.set(units, forKey: key) }
+    if max(ane, gpu) > 0 {
+        defaults.set(units, forKey: key)
+        // Both together, as they work: the app offers no level that this device cannot finish in time.
+        defaults.set(ane + gpu, forKey: "katago.coreml.rate")
+    }
     return units
 #endif
 }
