@@ -399,6 +399,108 @@ public func createCoreMLComputeHandle(
     }
 }
 
+/// What Core ML runs a network made ahead of time on: "ane", the Neural Engine, or "gpu", whichever is faster on this
+/// device. It differs from device to device, and Core ML's own choice ( .all ) is not always the faster. The app may know
+/// its device and say so in UserDefaults, "katago.coreml.known"; else both are measured with this model, once for each
+/// version of the system, and "katago.coreml.measuring" is posted with true before and false after.
+public func fastestCoreMLUnits(compiledModelPath: String) -> String {
+#if targetEnvironment(simulator)
+    // No Neural Engine, and the simulator's MPSGraph throws from iOS 26 on.
+    return "cpu"
+#else
+    let defaults = UserDefaults.standard
+    if let known = defaults.string(forKey: "katago.coreml.known") { return known }
+    let key = "katago.coreml.units|\(ProcessInfo.processInfo.operatingSystemVersionString)"
+    if let kept = defaults.string(forKey: key) { return kept }
+    let measuring = Notification.Name("katago.coreml.measuring")
+    NotificationCenter.default.post(name: measuring, object: true)
+    defer { NotificationCenter.default.post(name: measuring, object: false) }
+    let url = URL(fileURLWithPath: compiledModelPath)
+    let ane = positionsPerSecond(url, "ane"), gpu = positionsPerSecond(url, "gpu")
+    printError(String(format: "Metal backend: Core ML: Neural Engine %.0f/s, GPU %.0f/s", ane, gpu))
+    let units = gpu > ane ? "gpu" : "ane"
+    if max(ane, gpu) > 0 { defaults.set(units, forKey: key) }
+    return units
+#endif
+}
+
+private func loadCompiled(_ url: URL, _ units: String) -> MLModel? {
+    let config = MLModelConfiguration()
+    config.computeUnits = units == "ane" ? .cpuAndNeuralEngine : units == "gpu" ? .cpuAndGPU : .cpuOnly
+    do {
+        return try MLModel(contentsOf: url, configuration: config)
+    } catch {
+        printError("Metal backend: \(url.lastPathComponent) does not load on \(units): \(error)")
+        return nil
+    }
+}
+
+/// How many positions a second a model answers, four at a time, over about half a second; 0 if it fails.
+private func positionsPerSecond(_ url: URL, _ units: String) -> Double {
+    guard let model = loadCompiled(url, units) else { return 0 }
+    var values: [String: MLFeatureValue] = [:]
+    for (name, d) in model.modelDescription.inputDescriptionsByName {
+        guard let shape = d.multiArrayConstraint?.shape, let a = try? MLMultiArray(shape: shape, dataType: .float32) else { return 0 }
+        // An empty board: the mask, and the spatial input's first plane, which is the mask too, are ones.
+        let p = a.dataPointer.assumingMemoryBound(to: Float32.self)
+        let area = shape.count == 4 ? shape[2].intValue * shape[3].intValue : 0
+        for i in 0..<a.count { p[i] = i < area ? 1 : 0 }
+        values[name] = MLFeatureValue(multiArray: a)
+    }
+    guard let input = try? MLDictionaryFeatureProvider(dictionary: values) else { return 0 }
+    // The first few are slow; they also show that it works.
+    for _ in 0..<8 { guard (try? model.prediction(from: input)) != nil else { return 0 } }
+    let batch = 4, start = Date()
+    var count = 0
+    while Date().timeIntervalSince(start) < 0.5 {
+        DispatchQueue.concurrentPerform(iterations: batch) { _ in
+            autoreleasepool { _ = try? model.prediction(from: input) }
+        }
+        count += batch
+    }
+    return Double(count) / Date().timeIntervalSince(start)
+}
+
+/// Create a compute handle from a Core ML model converted and compiled ahead of time (.mlmodelc), which is left where
+/// it is: for apps that ship it instead of the converter. On these units, else on whatever it loads on; nil if on none.
+public func createPrecompiledCoreMLComputeHandle(
+    compiledModelPath: String,
+    units: String,
+    requireExactNNLen: Bool,
+    numInputChannels: Int32,
+    numInputGlobalChannels: Int32,
+    numInputMetaChannels: Int32,
+    numPolicyChannels: Int32,
+    numValueChannels: Int32,
+    numScoreValueChannels: Int32,
+    numOwnershipChannels: Int32,
+    context: MetalComputeContext
+) -> CoreMLComputeHandle? {
+    let url = URL(fileURLWithPath: compiledModelPath)
+#if targetEnvironment(simulator)
+    let order = ["cpu"]
+#else
+    let order = [units] + ["gpu", "ane", "cpu"].filter { $0 != units }
+#endif
+    for u in order {
+        guard let model = loadCompiled(url, u) else { continue }
+        printError("Metal backend: \(url.lastPathComponent) by Core ML on \(u)")
+        return CoreMLComputeHandle(
+            model: model,
+            nnXLen: context.nnXLen,
+            nnYLen: context.nnYLen,
+            optimizeIdentityMask: requireExactNNLen,
+            numInputChannels: Int(numInputChannels),
+            numInputGlobalChannels: Int(numInputGlobalChannels),
+            numInputMetaChannels: Int(numInputMetaChannels),
+            numPolicyChannels: Int(numPolicyChannels),
+            numValueChannels: Int(numValueChannels),
+            numScoreValueChannels: Int(numScoreValueChannels),
+            numOwnershipChannels: Int(numOwnershipChannels))
+    }
+    return nil
+}
+
 /// Print available Metal compute devices
 public func printMetalDevices() {
     printError("Metal backend: Available modes - GPU (MPSGraph), CPU+ANE (CoreML)")

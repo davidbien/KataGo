@@ -545,6 +545,18 @@ void NeuralNet::freeComputeContext(ComputeContext* computeContext) {
 
 static mutex computeHandleMutex;
 
+string MetalProcess::precompiledCoreMLPath(const string& modelPath, int nnLen, bool exact) {
+  const string suffix = ".bin.gz";
+  string stem = modelPath;
+  if(stem.size() > suffix.size() && stem.compare(stem.size() - suffix.size(), suffix.size(), suffix) == 0)
+    stem.resize(stem.size() - suffix.size());
+  return stem + "-" + to_string(nnLen) + (exact ? "" : "m") + ".mlmodelc";
+}
+
+string MetalProcess::precompiledCoreMLUnits(const string& modelPath) {
+  return (string)fastestCoreMLUnits(swift::String(precompiledCoreMLPath(modelPath, 19, true)));
+}
+
 #ifndef KATAGO_METAL_NO_COREML
 // Helper function to convert model and create CoreML-only compute handle (for mux ANE thread)
 static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLOnlyHandle(
@@ -612,12 +624,29 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
     return swift::Optional<KataGoSwift::CoreMLComputeHandle>::none();
   }
 #ifdef KATAGO_METAL_NO_COREML
-  (void)context;
-  (void)loadedModel;
-  (void)requireExactNNLen;
+  // No converter in this build: the model must have been converted and compiled ahead of time, beside the .bin.gz.
   (void)maxBatchSize;
   (void)serverThreadIdx;
-  throw runtime_error("Metal backend: CoreML (ANE) mode is disabled in this build (KATAGO_METAL_NO_COREML); use GPU (MPSGraph) mode.");
+  if(context->aneOnly)  // as in convertAndCreateCoreMLOnlyHandle: nothing will read them
+    const_cast<LoadedModel*>(loadedModel)->modelDesc.releaseWeights();
+  auto metalContext = context->metalContext;
+  string compiledPath =
+    MetalProcess::precompiledCoreMLPath(loadedModel->modelPath, metalContext.getNnXLen(), requireExactNNLen);
+  auto handle = createPrecompiledCoreMLComputeHandle(
+    swift::String(compiledPath),
+    swift::String(MetalProcess::precompiledCoreMLUnits(loadedModel->modelPath)),
+    requireExactNNLen,
+    loadedModel->modelDesc.numInputChannels,
+    loadedModel->modelDesc.numInputGlobalChannels,
+    loadedModel->modelDesc.numInputMetaChannels,
+    loadedModel->modelDesc.numPolicyChannels,
+    loadedModel->modelDesc.numValueChannels,
+    loadedModel->modelDesc.numScoreValueChannels,
+    loadedModel->modelDesc.numOwnershipChannels,
+    metalContext);
+  if(!handle)
+    throw runtime_error("Metal backend: could not load the precompiled Core ML model " + compiledPath);
+  return handle;
 #else
 
   if(context->useFP16Mode == enabled_t::False) {
@@ -712,7 +741,7 @@ coremlOnlyHandle(createCoreMLOnlyHandleIfNeeded(context, loadedModel, requireExa
   // to honor useFP16Mode, update this.
 #ifdef KATAGO_METAL_NO_COREML
   (void)trunkHasTransformerBlocks;
-  useFP16 = false;
+  useFP16 = gpuIdx == METAL_MUX_ANE;
 #else
   bool aneWouldDemoteToFP32 = katagocoreml::KataGoConverter::wouldBuildFullyFp32(
     modelDesc->trunk.trunkNumChannels, trunkHasTransformerBlocks(modelDesc->trunk.blocks));

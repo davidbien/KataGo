@@ -27,6 +27,13 @@ static constexpr int METAL_MUX_ANE = 100;  // CoreML-only (CPU+ANE)
 
 namespace MetalProcess {
 
+/// Where a build without the converter looks for a Core ML model made ahead of time: beside the .bin.gz,
+/// "<stem>-<nnLen>.mlmodelc" for that board size exactly, "<stem>-<nnLen>m.mlmodelc" with its mask, for smaller too.
+std::string precompiledCoreMLPath(const std::string& modelPath, int nnLen, bool exact);
+
+/// What those run on: "ane" or "gpu", whichever is faster on this device; the 19x19 one is timed on both the first time.
+std::string precompiledCoreMLUnits(const std::string& modelPath);
+
 void copyRowData(float* dest, const float* src, size_t numElements);
 void convertNCHW(float* rowSpatialInput, int C, int H, int W, bool inputsUseNHWC);
 void processRowData(size_t row, ComputeHandle* gpuHandle, InputBuffers* inputBuffers, NNResultBuf** inputBufs);
