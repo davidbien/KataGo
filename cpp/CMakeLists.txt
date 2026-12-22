@@ -819,7 +819,8 @@ elseif(USE_BACKEND STREQUAL "METAL")
     )
   add_library(KataGoSwift STATIC
     neuralnet/metalbackend.swift
-    neuralnet/metallayers.swift)
+    neuralnet/metallayers.swift
+    neuralnet/coremlunits.swift)
   _swift_generate_cxx_header(
     KataGoSwift
     "${CMAKE_CURRENT_BINARY_DIR}/include/KataGoSwift/KataGoSwift-swift.h")

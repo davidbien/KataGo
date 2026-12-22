@@ -441,8 +441,8 @@ public func createCoreMLComputeHandle(
     }
 }
 
-/// What Core ML runs a network made ahead of time on: "ane", the Neural Engine, or "gpu", whichever is faster on this
-/// device. It differs from device to device, and Core ML's own choice ( .all ) is not always the faster. The app may know
+/// What Core ML runs a network made ahead of time on: "ane", the Neural Engine, and "gpu", the faster on this device
+/// first, joined by "+"; or one alone, if the other is missing or too slow to help ( coreMLUnitsToUse ). It differs from device to device, and Core ML's own choice ( .all ) is not always the faster. The app may know
 /// its device and say so in UserDefaults, "katago.coreml.known"; else both are measured with this model, once for each
 /// version of the system, and "katago.coreml.measuring" is posted with true before and false after.
 public func fastestCoreMLUnits(compiledModelPath: String) -> String {
@@ -452,22 +452,29 @@ public func fastestCoreMLUnits(compiledModelPath: String) -> String {
 #else
     let defaults = UserDefaults.standard
     if let known = defaults.string(forKey: "katago.coreml.known") { return known }
-    let key = "katago.coreml.units|\(ProcessInfo.processInfo.operatingSystemVersionString)"
+    let key = "katago.coreml.chips|\(ProcessInfo.processInfo.operatingSystemVersionString)"
     if let kept = defaults.string(forKey: key) { return kept }
     let measuring = Notification.Name("katago.coreml.measuring")
     NotificationCenter.default.post(name: measuring, object: true)
     defer { NotificationCenter.default.post(name: measuring, object: false) }
     let url = URL(fileURLWithPath: compiledModelPath)
-    let ane = positionsPerSecond(url, "ane"), gpu = positionsPerSecond(url, "gpu")
+    // Without a Neural Engine Core ML runs "ane" on the CPU and says nothing.
+    let ane = hasNeuralEngine() ? positionsPerSecond(url, "ane") : 0, gpu = positionsPerSecond(url, "gpu")
     printError(String(format: "Metal backend: Core ML: Neural Engine %.0f/s, GPU %.0f/s", ane, gpu))
-    let units = gpu > ane ? "gpu" : "ane"
+    let units = coreMLUnitsToUse(ane: ane, gpu: gpu)
     if max(ane, gpu) > 0 {
         defaults.set(units, forKey: key)
-        // Both together, as they work: the app offers no level that this device cannot finish in time.
-        defaults.set(ane + gpu, forKey: "katago.coreml.rate")
+        // All the chips used, and the first alone: the app offers no level that this device cannot finish in time.
+        defaults.set(units.contains("+") ? ane + gpu : max(ane, gpu), forKey: "katago.coreml.rate")
+        defaults.set(max(ane, gpu), forKey: "katago.coreml.rate.one")
     }
     return units
 #endif
+}
+
+private func hasNeuralEngine() -> Bool {
+    guard #available(iOS 17.0, macOS 14.0, *) else { return true }
+    return MLComputeDevice.allComputeDevices.contains { if case .neuralEngine = $0 { return true } else { return false } }
 }
 
 private func loadCompiled(_ url: URL, _ units: String) -> MLModel? {

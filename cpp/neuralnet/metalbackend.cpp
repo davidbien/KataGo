@@ -554,7 +554,14 @@ string MetalProcess::precompiledCoreMLPath(const string& modelPath, int nnLen, b
 }
 
 string MetalProcess::precompiledCoreMLUnits(const string& modelPath) {
-  return (string)fastestCoreMLUnits(swift::String(precompiledCoreMLPath(modelPath, 19, true)));
+  const string units = (string)fastestCoreMLUnits(swift::String(precompiledCoreMLPath(modelPath, 19, true)));
+  return units.substr(0, units.find('+'));
+}
+
+string MetalProcess::precompiledCoreMLSecondUnits(const string& modelPath) {
+  const string units = (string)fastestCoreMLUnits(swift::String(precompiledCoreMLPath(modelPath, 19, true)));
+  const size_t plus = units.find('+');
+  return plus == string::npos ? units : units.substr(plus + 1);
 }
 
 #ifndef KATAGO_METAL_NO_COREML
@@ -632,10 +639,10 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
   string compiledPath =
     MetalProcess::precompiledCoreMLPath(loadedModel->modelPath, metalContext.getNnXLen(), requireExactNNLen);
   // The first server thread has the faster of the Neural Engine and the GPU, the second the other, so that both work at
-  // once; but Apple's compiler for the Neural Engine fails on the small exact networks: those stay on the GPU.
+  // once, unless that one is missing or too slow to help; but Apple's compiler for the Neural Engine fails on the small exact networks: those stay on the GPU.
   string units = MetalProcess::precompiledCoreMLUnits(loadedModel->modelPath);
   if(serverThreadIdx % 2 == 1 && (metalContext.getNnXLen() >= 13 || !requireExactNNLen))
-    units = units == "gpu" ? "ane" : units == "ane" ? "gpu" : units;
+    units = MetalProcess::precompiledCoreMLSecondUnits(loadedModel->modelPath);
   auto handle = createPrecompiledCoreMLComputeHandle(
     swift::String(compiledPath),
     swift::String(units),

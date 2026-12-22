@@ -33,6 +33,8 @@ std::string precompiledCoreMLPath(const std::string& modelPath, int nnLen, bool 
 
 /// What those run on: "ane" or "gpu", whichever is faster on this device; the 19x19 one is timed on both the first time.
 std::string precompiledCoreMLUnits(const std::string& modelPath);
+/// The second server thread's: the other chip, or the same one where the other is missing or too slow.
+std::string precompiledCoreMLSecondUnits(const std::string& modelPath);
 
 void copyRowData(float* dest, const float* src, size_t numElements);
 void convertNCHW(float* rowSpatialInput, int C, int H, int W, bool inputsUseNHWC);
